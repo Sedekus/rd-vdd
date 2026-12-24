@@ -1,0 +1,35 @@
+rd-vdd virtual display driver
+
+This driver is a modified version of other people's work. The derived source
+code is distributed under the Microsoft Public License, see LICENSE.
+
+1. Microsoft Indirect Display Driver sample
+   Copyright (c) Microsoft Corporation
+   https://github.com/microsoft/Windows-driver-samples/tree/main/video/IndirectDisplay
+   Microsoft Public License (MS-PL)
+
+2. SudoVDA, revision a4b09fa2
+   https://github.com/SudoMaker/SudoVDA
+   Its README states the license as:
+
+   "MIT and CC0 or Public Domain (for changes I made, please consult Microsoft
+   for their license), choose the least restrictive option."
+
+   and the disclaimer as:
+
+   "This software is provided "AS IS" with NO IMPLICIT OR EXPLICIT warranty.
+   It's worth noting that while this software functioned without issues on my
+   system, there is no guarantee that it will not impact your computer. It
+   operates in User Mode, which reduces the likelihood of causing system
+   instability, such as the Blue Screen of Death. However, exercise caution
+   when using this software."
+
+   SudoVDA acknowledges these projects and people:
+   Roshkins, https://github.com/roshkins/IddSampleDriver
+   Baloukj, https://github.com/baloukj/IddSampleDriver
+   Anakngtokwa, zjoasan and Bud
+
+Main changes in rd-vdd: its own device identity and EDID, access limited to
+SYSTEM and administrators, strict checks of every request, stable monitor
+connectors, a history of recent sizes, safe shutdown of the frame thread, a
+shorter list of settings, and unit tests.
