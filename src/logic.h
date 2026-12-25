@@ -2,6 +2,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "rd_vdd-ioctl.h"
 #include "edid.h"
 
@@ -14,9 +15,13 @@ struct AdapterState {
 
 constexpr UINT limit = 10;
 constexpr UINT cursorMaxPixels = 256;
-inline VIRTUAL_DISPLAY_ADD_PARAMS permanentMonitor() {
+inline VIRTUAL_DISPLAY_ADD_PARAMS permanentMonitor(UINT i = 0) {
     VIRTUAL_DISPLAY_ADD_PARAMS p{1920,1080,60,{},"ReachRD","0041"};
     memcpy(&p.MonitorGuid, "ReachRD-session1", sizeof(GUID));
+    if (i) {
+        p.MonitorGuid.Data4[7] += BYTE(i);
+        sprintf_s(p.SerialNumber, "%04u", 41+i);
+    }
     return p;
 }
 struct Request {
@@ -24,6 +29,16 @@ struct Request {
     size_t in, out;
 };
 constexpr Request requests[] = {
+    {IOCTL_APPLY_SETTINGS, 0, 0},
+    {IOCTL_GET_WATCHDOG, 0, sizeof(VIRTUAL_DISPLAY_GET_WATCHDOG_OUT)},
+    {IOCTL_DRIVER_PING, 0, 0},
+    {IOCTL_LIST_MONITORS, 0, sizeof(MONITOR_LIST)},
+    {IOCTL_GET_TARGET_BY_ID, sizeof(GUID), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_OFFER_MODE_BY_ID, sizeof(SELECTED_MODE), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_REFRESH_DESCRIPTION_BY_ID, sizeof(SELECTED_MODE), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_PING_BY_ID, sizeof(GUID), 0},
+    {IOCTL_ADD_VIRTUAL_DISPLAY, sizeof(VIRTUAL_DISPLAY_ADD_PARAMS), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_REMOVE_VIRTUAL_DISPLAY, sizeof(VIRTUAL_DISPLAY_REMOVE_PARAMS), 0},
     {IOCTL_GET_TARGET, 0, sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
     {IOCTL_OFFER_MODE, sizeof(MODE_REQUEST), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
     {IOCTL_REFRESH_DESCRIPTION, sizeof(MODE_REQUEST), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
@@ -59,6 +74,71 @@ inline bool validAdd(const VIRTUAL_DISPLAY_ADD_PARAMS& p, bool duplicate, size_t
         memchr(p.DeviceName, 0, sizeof p.DeviceName) &&
         memchr(p.SerialNumber, 0, sizeof p.SerialNumber);
 }
+
+inline UINT permanentCount(DWORD value) { return value <= limit ? value : 1; }
+inline LUID chooseRender(LUID configured, LUID hint) {
+    return configured.LowPart || configured.HighPart ? configured : hint;
+}
+inline UINT period(DWORD value) { return value >= 1 && value <= 60 ? value : 3; }
+inline bool expired(ULONGLONG deadline, ULONGLONG now) { return deadline && now >= deadline; }
+
+inline bool validName(const wchar_t* name) {
+    if (!*name || wcslen(name)>13) return false;
+    for (; *name; ++name) if (*name<32 || *name>126) return false;
+    return true;
+}
+
+inline bool validEdid(const BYTE* data, DWORD bytes) {
+    constexpr BYTE header[]{0,255,255,255,255,255,255,0};
+    if ((bytes!=128 && bytes!=256) || memcmp(data,header,8) ||
+        data[18]!=1 || data[19]>4 || data[126]!=bytes/128-1) return false;
+    for (DWORD i=0; i<bytes; i+=128) {
+        BYTE sum=0;
+        for (DWORD j=0; j<128; ++j) sum+=data[i+j];
+        if (sum) return false;
+    }
+    return true;
+}
+
+struct ExtraModes {
+    VirtualMonitorMode values[64]{};
+    UINT count{};
+    void parse(const wchar_t* text) {
+        while (*text && count<std::size(values)) {
+            auto number = [&]() {
+                UINT n=0;
+                while (*text>=L'0' && *text<=L'9') {
+                    if (n>24000) return 0u;
+                    n=n*10+(*text++-L'0');
+                }
+                return n;
+            };
+            VIRTUAL_DISPLAY_ADD_PARAMS p{};
+            p.Width=number();
+            if (*text==L'x') {
+                ++text;
+                p.Height=number();
+                if (*text==L'@') {
+                    ++text;
+                    p.RefreshRate=number();
+                    if ((!*text || *text==L',') && validMode(modeOf(p))) values[count++]=modeOf(p);
+                }
+            }
+            while (*text && *text!=L',') ++text;
+            if (*text) ++text;
+        }
+    }
+};
+
+constexpr wchar_t settingsPath[]=L"SOFTWARE\\ReachRD\\VDD";
+struct Options {
+    UINT count=1, seconds=3;
+    ExtraModes extra{};
+    char name[14]{};
+    BYTE edid[256]{};
+    DWORD bytes{};
+    wchar_t gpu[128]{};
+};
 
 constexpr UINT historyLimit = 16;
 constexpr DWORD historyVersion = 1;
@@ -129,17 +209,25 @@ inline UINT freeSlot(const GUID (&ids)[limit], UINT capacity, const GUID& id) {
     return index;
 }
 
+inline bool permanentId(const GUID& id) {
+    for (UINT i=0; i<limit; ++i)
+        if (id==permanentMonitor(i).MonitorGuid) return true;
+    return false;
+}
+
 inline UINT connector(const GUID (&active)[limit], const GUID (&saved)[limit],
                       UINT capacity, const GUID& id) {
     auto fallback = freeSlot(active, capacity, id);
     if (fallback == limit) return limit;
-    UINT unused = limit;
+    UINT unused = limit, replaceable = limit;
     for (UINT i = 0; i < capacity; ++i) {
         if (active[i] != GUID_NULL) continue;
         if (saved[i] == id) return i;
         if (saved[i] == GUID_NULL && unused == limit) unused = i;
+        if (replaceable == limit && !permanentId(saved[i])) replaceable = i;
     }
-    return unused == limit ? fallback : unused;
+    if (unused != limit) return unused;
+    return replaceable == limit ? fallback : replaceable;
 }
 
 static constexpr VirtualMonitorMode s_DefaultModes[] = {
@@ -204,7 +292,7 @@ inline bool canRotate(VirtualMonitorMode m) {
 
 // Each default may also need exact 60 Hz. Include the request and all prior pairs.
 constexpr size_t maxModes = 2 * std::size(s_DefaultModes) + 2 * std::size(mode_scale_factors)
-                          + 1 + 2 * historyLimit;
+                          + 2 + 2 * historyLimit + 2 * std::size(ExtraModes{}.values);
 struct ModeList {
     std::array<VirtualMonitorMode, maxModes> values{};
     UINT count{};
@@ -234,7 +322,7 @@ struct ModeList {
     }
 };
 
-inline ModeList buildModes(VirtualMonitorMode preferred, bool fractional, const ModeHistory& recent = {}) {
+inline ModeList buildModes(VirtualMonitorMode preferred, bool fractional, const ModeHistory& recent = {}, const ExtraModes& extra = {}) {
     ModeList list{};
     auto add = [&](VirtualMonitorMode m) {
         // Match FillSignalInfo on adapters limited to integer Hz.
@@ -248,6 +336,7 @@ inline ModeList buildModes(VirtualMonitorMode preferred, bool fractional, const 
         if (canRotate(m)) add({m.Height, m.Width, m.VSync});
     };
     if (preferred.Width) pair(preferred);
+    for (UINT i=0; i<extra.count; ++i) pair(extra.values[i]);
     for (UINT i = 0; i < recent.count; ++i) pair(recent.items[i]);
     if (preferred.Width)
         for (auto m : scaledModes(preferred)) add(m);
@@ -263,8 +352,8 @@ inline ModeList buildModes(VirtualMonitorMode preferred, bool fractional, const 
 
 template<class Create, class Save>
 inline NTSTATUS addWithHistory(const GUID& id, VirtualMonitorMode requested, const ModeHistory& recent,
-                               bool fractional, Create create, Save save) {
-    auto status = create(buildModes(requested, fractional, recent));
+                               bool fractional, Create create, Save save, const ExtraModes& extra = {}) {
+    auto status = create(buildModes(requested, fractional, recent, extra));
     if (status < 0) return status;
     ModeHistory next{historyVersion, id, 1, {requested}};
     for (UINT i = 0; i < recent.count && next.count < historyLimit; ++i)

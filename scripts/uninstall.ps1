@@ -21,5 +21,15 @@ foreach ($monitor in @(Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinu
 foreach ($store in 'My', 'CA', 'Root', 'TrustedPublisher') {
     Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object Subject -eq $subject | Remove-Item
 }
+$key = 'HKLM:\SOFTWARE\ReachRD\VDD'
+if (Test-Path -LiteralPath $key) {
+    foreach ($name in 'PermanentCount','Watchdog','Modes','Name','Gpu','Edid','Hdr') {
+        if ((Get-Item -LiteralPath $key).GetValueNames() -contains $name) {
+            Remove-ItemProperty -LiteralPath $key -Name $name
+        }
+    }
+    $remaining = Get-Item -LiteralPath $key
+    if (!$remaining.ValueCount -and !$remaining.SubKeyCount) { Remove-Item -LiteralPath $key }
+}
 if ($failed) { throw 'Some parts were not removed, see the messages above' }
 'Removed.'

@@ -4,7 +4,7 @@
 
 using Edid = std::array<BYTE, 128>;
 
-inline Edid monitorEdid(const RDVDD::VIRTUAL_DISPLAY_ADD_PARAMS& p) {
+inline Edid monitorEdid(const RDVDD::VIRTUAL_DISPLAY_ADD_PARAMS& p, const char* name = "ReachRD") {
     Edid d{};
     auto word = [&](size_t pos, UINT value) {
         d[pos] = BYTE(value);
@@ -65,7 +65,7 @@ inline Edid monitorEdid(const RDVDD::VIRTUAL_DISPLAY_ADD_PARAMS& p) {
     d[100] = 1; // Range limits only
     d[101] = '\n';
     memset(&d[102], ' ', 6);
-    text(108, 0xfc, "ReachRD");
+    text(108, 0xfc, name);
     for (size_t i = 0; i < 127; ++i) d[127] -= d[i];
     return d;
 }

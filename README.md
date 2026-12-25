@@ -2,11 +2,12 @@
 
 [Русская версия](README.ru.md)
 
-rd-vdd adds one virtual monitor to Windows 10 and 11 (x64). The monitor is there as long as the driver is installed, and Windows treats it like a real one: it appears in Display settings, you choose duplicate, extend or show only on one screen, windows can be moved to it, and it can be captured. It was made for the ReachRD remote desktop app, but it works on its own, and any program running as administrator can change its size.
+By default rd-vdd adds one virtual monitor to Windows 10 and 11 (x64). The monitor is there as long as the driver is installed, and Windows treats it like a real one: it appears in Display settings, you choose duplicate, extend or show only on one screen, windows can be moved to it, and it can be captured. It was made for the ReachRD remote desktop app, but it works on its own, and any program running as administrator can change its size.
 
 ## What it does
 
-- One permanent virtual monitor, from 320×200 to 7680×4320, 24 to 240 Hz. It connects by itself when Windows starts and stays after sleep.
+- Version 1.1.0.0 supports 0–10 permanent displays and temporary displays up to ten total. [Settings and commands](docs/API.md) control modes, name, EDID, GPU and HDR advertisement. ARM64 runtime and HDR are untested.
+- By default one permanent virtual monitor, from 320×200 to 7680×4320, 24 to 240 Hz. It connects by itself when Windows starts and stays after sleep.
 - Any size, including phone and foldable screens such as 2256×2504, with portrait and landscape variants.
 - The layout belongs to Windows: it remembers the place, scale and duplicate/extend choice of the monitor.
 - Hardware cursor support: the pointer is not drawn into the captured picture.

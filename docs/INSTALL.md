@@ -6,6 +6,8 @@
 
 You need Windows x64 and Visual Studio 2022 or newer (Build Tools are enough) with "Desktop development with C++". A separate WDK installation is not needed.
 
+The default is x64. For ARM64 install the MSVC ARM64 tools and append `-Arch arm64` to both commands below. Tests are compiled only. ARM64 installation and runtime are untested.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\get-packages.ps1
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -39,7 +41,7 @@ Check that the size can be changed:
 .\out\vddctl.exe 2256 2504 60
 ```
 
-Without arguments `vddctl` only shows the name of the monitor.
+With no arguments `vddctl` lists monitors. Use `vddctl apply` to load [settings](API.md) without rebooting.
 
 To install on another PC, copy the folders `scripts` and `out` there and run `install.ps1` on it. Visual Studio is not needed on that PC.
 
@@ -68,7 +70,7 @@ Version 1.0.0.4 changed the control protocol. Programs written for 1.0.0.3 and e
 powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
 ```
 
-The script removes the device, the driver package, the monitors Windows remembers from this driver, and the certificates. The driver has no settings any more. If you created the key `HKLM\SOFTWARE\ReachRD\VDD` for an earlier version, delete it yourself.
+The script removes the device, package, disconnected RDD0041 monitors, local build certificates and known settings. Monitors with custom EDID product codes may remain in Windows history.
 
 To switch the driver off for a while, disable `ReachRD Virtual Display Adapter` in Device Manager.
 

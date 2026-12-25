@@ -10,10 +10,13 @@ Class = Display
 ClassVer = 2.0
 Provider=%ManufacturerName%
 CatalogFile=rd_vdd.cat
-DriverVer=12/25/2026,1.0.0.4
+DriverVer=12/25/2026,1.1.0.0
 
 [Manufacturer]
-%ManufacturerName%=Standard,NTamd64
+%ManufacturerName%=Standard,NTamd64,NTarm64
+
+[Standard.NTarm64]
+%DeviceName%=rd_vdd_Install, Root\ReachRD\VDD
 
 [Standard.NTamd64]
 %DeviceName%=rd_vdd_Install, Root\ReachRD\VDD

@@ -6,6 +6,8 @@
 
 Нужны Windows x64 и Visual Studio 2022 или новее (достаточно Build Tools) с компонентом «Разработка классических приложений на C++». Отдельно ставить WDK не нужно.
 
+По умолчанию собирается x64. Для ARM64 установите инструменты MSVC ARM64 и добавьте `-Arch arm64` к обеим командам ниже. Тесты компилируются без запуска. Установка и работа ARM64 не проверялись.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\get-packages.ps1
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -39,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 .\out\vddctl.exe 2256 2504 60
 ```
 
-Без параметров `vddctl` только показывает имя монитора.
+Без параметров `vddctl` показывает список. [Настройки](API.ru.md) вступают в силу после `vddctl apply` без перезагрузки Windows.
 
 Чтобы поставить драйвер на другой компьютер, скопируйте туда папки `scripts` и `out` и запустите там `install.ps1`. Visual Studio на том компьютере не нужна.
 
@@ -68,7 +70,7 @@ Windows принимает пакет драйвера, только если е
 powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
 ```
 
-Скрипт удаляет устройство, пакет драйвера, запомненные Windows мониторы этого драйвера и сертификаты. Настроек у драйвера больше нет. Если для прежней версии вы создавали раздел `HKLM\SOFTWARE\ReachRD\VDD`, удалите его сами.
+Скрипт удаляет устройство, пакет, отключённые мониторы RDD0041, сертификаты локальной сборки и известные параметры. При другом коде в EDID запись монитора может сохраниться.
 
 Чтобы выключить драйвер на время, отключите `ReachRD Virtual Display Adapter` в диспетчере устройств.
 

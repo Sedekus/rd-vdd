@@ -19,8 +19,41 @@ int main() {
     };
     VIRTUAL_DISPLAY_ADD_PARAMS p{1920,1080,60,{1},"ReachRD","123"};
     auto valid = [&] { return validAdd(p, false, 0); };
-    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x800,METHOD_BUFFERED,3),56,12), "no external ADD");
+    check(validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x800,METHOD_BUFFERED,3),56,12), "temporary ADD");
+    check(VDAProtocolVersion.Minor == 1, "ABI 2.1");
     auto own = permanentMonitor();
+    Options opts{};
+    check(opts.count==1 && opts.seconds==3 && !opts.extra.count && !opts.name[0] && !opts.bytes, "defaults");
+    check(permanentCount(0)==0 && permanentCount(10)==10 && permanentCount(11)==1, "count");
+    check(period(0)==3 && period(61)==3 && period(1)==1 && period(60)==60, "timeout");
+    check(validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x80D,METHOD_BUFFERED,3),0,0), "apply with live client");
+    check(chooseRender({11,0},{22,0}).LowPart==11 && chooseRender({},{22,0}).LowPart==22,
+          "explicit GPU survives a client hint");
+    check(!expired(0,9000) && expired(3000,3000) && !expired(3001,3000), "only temporary expires");
+    for (UINT i=0; i<limit; ++i)
+        for (UINT j=0; j<i; ++j)
+            check(permanentMonitor(i).MonitorGuid!=permanentMonitor(j).MonitorGuid &&
+                  strcmp(permanentMonitor(i).SerialNumber,permanentMonitor(j).SerialNumber), "distinct");
+    opts.extra.parse(L"987x654@60,bad,1x200@60,4294967616x200@60,1234x567@59940");
+    check(opts.extra.count==2 && opts.extra.values[1].VSync==59940, "skip bad modes");
+    auto custom=buildModes(initialMode({}),true,{},opts.extra);
+    check(custom.values[0]==initialMode({}) && custom.values[2]==opts.extra.values[0] &&
+          custom.values[4]==opts.extra.values[1], "configured modes keep preference");
+    auto base = monitorEdid(own);
+    auto named=monitorEdid(own,"Studio");
+    check(validEdid(named.data(),128) && !memcmp(named.data()+113,"Studio",6) &&
+          !memcmp(named.data(),base.data(),108), "name preserves serial and timings");
+    check(validEdid(base.data(),128) && !validEdid(base.data(),127), "EDID length");
+    BYTE data[256]{};
+    memcpy(data,base.data(),128);
+    data[126]++; data[127]--; data[128]=2; data[255]=254;
+    check(validEdid(data,256) && !validEdid(data,128), "extension");
+    data[10]++;
+    check(!validEdid(data,256), "base checksum");
+    data[10]--;
+    data[150]++;
+    check(!validEdid(data,256), "extension checksum");
+    check(validName(L"Studio") && !validName(L"") && !validName(L"12345678901234"), "name");
     check(!memcmp(&own.MonitorGuid,"ReachRD-session1",16) &&
           !strcmp(own.SerialNumber,"0041") && !strcmp(own.DeviceName,"ReachRD"), "identity");
     check(initialMode({})==VirtualMonitorMode{1920,1080,60000}, "first timing");
@@ -67,8 +100,8 @@ int main() {
     }
     static_assert(sizeof(p) == 56);
     check(VDAProtocolVersion.Major == 2, "permanent monitor ABI");
-    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x801,METHOD_BUFFERED,3),16,0), "cannot remove monitor");
-    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x888,METHOD_BUFFERED,3),0,0), "no heartbeat");
+    check(validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x801,METHOD_BUFFERED,3),16,0), "temporary REMOVE");
+    check(validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x888,METHOD_BUFFERED,3),0,0), "temporary heartbeat");
     check(modeOf(p).VSync == 60000, "Hz");
     p.RefreshRate = 59940;
     check(modeOf(p).VSync == 59940 && valid(), "mHz");
@@ -93,6 +126,12 @@ int main() {
     active[3]=saved[3];
     check(connector(active,saved,limit,original.MonitorGuid)==limit,"active duplicate");
     check(connector(active,saved,2,original.MonitorGuid)==0,"reduced capacity");
+    GUID allSaved[limit]{}, idle[limit]{};
+    allSaved[0]=own.MonitorGuid;
+    for (UINT i=1; i<limit; ++i) allSaved[i].Data1=i;
+    check(connector(idle,allSaved,limit,permanentMonitor(1).MonitorGuid)==1 &&
+          connector(idle,allSaved,limit,GUID{99})==1,
+          "preserve disabled permanent connector before replacing temporary mapping");
     GUID occupied[limit]{GUID{2},GUID{3}};
     GUID history[limit]{GUID{2},GUID{3},GUID{4}};
     check(connector(occupied,history,3,GUID{5})==2,"reuse inactive assignment");

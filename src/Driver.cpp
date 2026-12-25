@@ -4,6 +4,7 @@ Copyright (c) Microsoft Corporation
 
 --*/
 #include "Driver.h"
+#include <d3dkmthk.h>
 #include <cmath>
 #include <cstdio>
 using namespace RDVDD;
@@ -16,12 +17,17 @@ static std::atomic<WDFDEVICE> owner{};
 struct Slot {
     GUID guid{};
     IDDCX_MONITOR monitor{};
-    Edid edid{};
+    VIRTUAL_DISPLAY_ADD_PARAMS params{};
+    VIRTUAL_DISPLAY_ADD_OUT target{};
+    ULONGLONG deadline{}; // Zero for permanent monitors.
+    std::array<BYTE,256> edid{};
+    DWORD bytes{};
     ModeList list{};
 };
 static Slot slots[limit];
 static std::mutex descriptions;
-static std::atomic<bool> isHDRSupported;
+static std::atomic<bool> modernModes;
+static std::atomic<bool> advertiseHdr{true};
 IDDCX_BITS_PER_COMPONENT SDRBITS = IDDCX_BITS_PER_COMPONENT_8;
 IDDCX_BITS_PER_COMPONENT HDRBITS = IDDCX_BITS_PER_COMPONENT_10;
 static inline void FillSignalInfo(DISPLAYCONFIG_VIDEO_SIGNAL_INFO& Mode, DWORD Width, DWORD Height, DWORD VSync, bool bMonitorMode)
@@ -34,7 +40,7 @@ static inline void FillSignalInfo(DISPLAYCONFIG_VIDEO_SIGNAL_INFO& Mode, DWORD W
 
     DWORD Denominator = 1000;
 
-    if (isHDRSupported) {
+    if (modernModes) {
         if (VSync < 1000) {
             VSync *= 1000;
         }
@@ -74,7 +80,7 @@ static IDDCX_MONITOR_MODE2 CreateIddCxMonitorMode2(DWORD Width, DWORD Height, DW
 
     Mode.Size = sizeof(Mode);
     Mode.Origin = Origin;
-    Mode.BitsPerComponent.Rgb = SDRBITS | HDRBITS;
+    Mode.BitsPerComponent.Rgb = advertiseHdr ? SDRBITS | HDRBITS : SDRBITS;
     FillSignalInfo(Mode.MonitorVideoSignalInfo, Width, Height, VSync, true);
 
     return Mode;
@@ -95,7 +101,7 @@ static IDDCX_TARGET_MODE2 CreateIddCxTargetMode2(DWORD Width, DWORD Height, DWOR
     IDDCX_TARGET_MODE2 Mode = {};
 
     Mode.Size = sizeof(Mode);
-    Mode.BitsPerComponent.Rgb = SDRBITS | HDRBITS;
+    Mode.BitsPerComponent.Rgb = advertiseHdr ? SDRBITS | HDRBITS : SDRBITS;
     FillSignalInfo(Mode.TargetVideoSignalInfo.targetVideoSignalInfo, Width, Height, VSync, false);
 
     return Mode;
@@ -183,6 +189,12 @@ static IndirectDeviceContext* context(WDFDEVICE device) {
     return WdfObjectGet_IndirectDeviceContextWrapper(device)->pContext;
 }
 
+static void Watchdog(WDFTIMER timer) {
+    auto dev = context(reinterpret_cast<WDFDEVICE>(WdfTimerGetParentObject(timer)));
+    std::lock_guard guard(dev->control);
+    if (dev->powered) dev->Expire(GetTickCount64());
+}
+
 static NTSTATUS PowerDown(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
     auto dev = context(device);
     {
@@ -190,6 +202,7 @@ static NTSTATUS PowerDown(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
         dev->powered = false;
         if (next == WdfPowerDeviceD3Final) dev->Disconnect();
     }
+    WdfTimerStop(dev->timer, TRUE);
     return STATUS_SUCCESS;
 }
 
@@ -248,7 +261,6 @@ NTSTATUS ReachVddDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDeviceInit)
 
     if (IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxAdapterQueryTargetInfo))
     {
-        isHDRSupported = true;
         IddConfig.EvtIddCxAdapterQueryTargetInfo = ReachVddAdapterQueryTargetInfo;
         IddConfig.EvtIddCxMonitorSetDefaultHdrMetaData = ReachVddMonitorSetDefaultHdrMetadata;
         IddConfig.EvtIddCxParseMonitorDescription2 = ReachVddParseMonitorDescription2;
@@ -305,9 +317,16 @@ NTSTATUS ReachVddDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDeviceInit)
         delete dev;
         return STATUS_DEVICE_BUSY;
     }
+    modernModes = IDD_IS_FIELD_AVAILABLE(IDD_CX_CLIENT_CONFIG, EvtIddCxAdapterQueryTargetInfo);
     WdfObjectGet_IndirectDeviceContextWrapper(Device)->pContext = dev;
 
-    return STATUS_SUCCESS;
+    WDF_TIMER_CONFIG config;
+    WDF_TIMER_CONFIG_INIT(&config, Watchdog);
+    config.AutomaticSerialization = FALSE;
+    WDF_OBJECT_ATTRIBUTES_INIT(&Attr);
+    Attr.ParentObject = Device;
+    Attr.ExecutionLevel = WdfExecutionLevelPassive;
+    return WdfTimerCreate(&config, &Attr, &dev->timer);
 }
 
 _Use_decl_annotations_
@@ -502,9 +521,70 @@ IndirectDeviceContext::~IndirectDeviceContext() {
     }
 }
 
+static Options readOptions() {
+    Options opts{};
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, settingsPath, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key))
+        return opts;
+    auto number = [&](PCWSTR name) -> DWORD {
+        DWORD value{}, size=sizeof value, type{};
+        if (RegQueryValueExW(key,name,nullptr,&type,reinterpret_cast<BYTE*>(&value),&size) ||
+            type!=REG_DWORD || size!=sizeof value) return MAXDWORD;
+        return value;
+    };
+    advertiseHdr=number(L"Hdr")!=0;
+    opts.count=permanentCount(number(L"PermanentCount"));
+    opts.seconds=period(number(L"Watchdog"));
+    auto stringValue = [&](PCWSTR name, auto& dest) {
+        DWORD size=sizeof dest;
+        if (RegGetValueW(key,nullptr,name,RRF_RT_REG_SZ,nullptr,dest,&size) ||
+            (wcslen(dest)+1)*sizeof(wchar_t)!=size) dest[0]=0;
+    };
+    wchar_t name[14]{}, modes[4096]{};
+    stringValue(L"Name",name);
+    if (validName(name))
+        for (size_t i=0; name[i]; ++i) opts.name[i]=char(name[i]);
+    stringValue(L"Modes",modes);
+    opts.extra.parse(modes);
+    stringValue(L"Gpu",opts.gpu);
+    DWORD size=sizeof opts.edid;
+    if (!RegGetValueW(key,nullptr,L"Edid",RRF_RT_REG_BINARY,nullptr,opts.edid,&size) &&
+        validEdid(opts.edid,size)) opts.bytes=size;
+    RegCloseKey(key);
+    return opts;
+}
+
+// The indirect adapter can expose the same DXGI description as the physical GPU.
+static bool renderDevice(LUID id) {
+    D3DKMT_OPENADAPTERFROMLUID open{id};
+    if (!NT_SUCCESS(D3DKMTOpenAdapterFromLuid(&open))) return false;
+    D3DKMT_ADAPTERTYPE type{};
+    D3DKMT_QUERYADAPTERINFO query{open.hAdapter,KMTQAITYPE_ADAPTERTYPE,&type,sizeof type};
+    auto status=D3DKMTQueryAdapterInfo(&query);
+    D3DKMT_CLOSEADAPTER close{open.hAdapter};
+    D3DKMTCloseAdapter(&close);
+    return NT_SUCCESS(status) && type.RenderSupported && !type.IndirectDisplayDevice && !type.SoftwareDevice;
+}
+
+static LUID findGpu(PCWSTR name) {
+    ComPtr<IDXGIFactory1> factory;
+    if (*name && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        for (UINT i=0;; ++i) {
+            ComPtr<IDXGIAdapter1> gpu;
+            if (FAILED(factory->EnumAdapters1(i,&gpu))) break;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(gpu->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+                !_wcsicmp(name,desc.Description) && renderDevice(desc.AdapterLuid)) return desc.AdapterLuid;
+        }
+    }
+    return {};
+}
+
 NTSTATUS IndirectDeviceContext::InitAdapter() {
     if (m_Adapter) return STATUS_SUCCESS;
 
+    advertiseHdr=true;
+    options = readOptions();
     IDDCX_ADAPTER_CAPS AdapterCaps = {};
     AdapterCaps.Size = sizeof(AdapterCaps);
 
@@ -558,12 +638,21 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(UINT index, const VIRTUAL_DISPLAY_
     Attr.EvtDestroyCallback = [](WDFOBJECT object) {
         WdfObjectGet_IndirectMonitorContextWrapper(object)->Cleanup();
     };
-    auto edid = monitorEdid(p);
+    std::array<BYTE,256> edid{};
+    DWORD bytes=128;
+    if (options.bytes && p.MonitorGuid==permanentMonitor().MonitorGuid) {
+        bytes=options.bytes;
+        memcpy(edid.data(),options.edid,bytes);
+    } else {
+        auto base=monitorEdid(p,options.name[0] ? options.name : "ReachRD");
+        memcpy(edid.data(),base.data(),base.size());
+    }
     // Arrival can synchronously request modes. Release descriptions before calling IddCx.
     {
         std::lock_guard guard(descriptions);
         for (auto& item : slots)
-            if (item.list.count && item.edid == edid) return STATUS_OBJECT_NAME_COLLISION;
+            if (item.list.count && item.bytes == bytes && item.edid == edid) return STATUS_OBJECT_NAME_COLLISION;
+        slot.bytes = bytes;
         slot.edid = edid;
         slot.list = list;
     }
@@ -574,7 +663,7 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(UINT index, const VIRTUAL_DISPLAY_
 
     MonitorInfo.MonitorDescription.Size = sizeof(MonitorInfo.MonitorDescription);
     MonitorInfo.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
-    MonitorInfo.MonitorDescription.DataSize = sizeof(Edid);
+    MonitorInfo.MonitorDescription.DataSize = bytes;
     MonitorInfo.MonitorDescription.pData = slot.edid.data();
     MonitorInfo.MonitorContainerId = p.MonitorGuid;
 
@@ -594,6 +683,7 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(UINT index, const VIRTUAL_DISPLAY_
             IDARG_OUT_MONITORARRIVAL arrival{};
             Status = IddCxMonitorArrival(monitor, &arrival);
             if (NT_SUCCESS(Status)) {
+                slot.params = p;
                 slot.guid = p.MonitorGuid;
                 slot.monitor = monitor;
                 result = {arrival.OsAdapterLuid, arrival.OsTargetId};
@@ -739,16 +829,16 @@ NTSTATUS ReachVddAdapterCommitModes2(
 static ModeList lookup(const IDDCX_MONITOR_DESCRIPTION& desc) {
     std::lock_guard guard(descriptions);
     for (auto& slot : slots)
-        if (slot.list.count && !memcmp(desc.pData, slot.edid.data(), slot.edid.size()))
+        if (slot.list.count && desc.DataSize == slot.bytes && !memcmp(desc.pData, slot.edid.data(), slot.bytes))
             return slot.list;
-    return buildModes({}, isHDRSupported);
+    return buildModes({}, modernModes);
 }
 
 _Use_decl_annotations_
 NTSTATUS ReachVddParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTION* in,
                                               IDARG_OUT_PARSEMONITORDESCRIPTION* out) {
     auto& desc = in->MonitorDescription;
-    if (!desc.pData || desc.DataSize != sizeof(Edid)) return STATUS_INVALID_PARAMETER;
+    if (!desc.pData || (desc.DataSize != 128 && desc.DataSize != 256)) return STATUS_INVALID_PARAMETER;
     return lookup(desc).monitorModes(*in, *out, [](VirtualMonitorMode m) {
         return CreateIddCxMonitorMode(m.Width, m.Height, m.VSync,
             IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR);
@@ -769,7 +859,7 @@ _Use_decl_annotations_
 NTSTATUS ReachVddParseMonitorDescription2(const IDARG_IN_PARSEMONITORDESCRIPTION2* in,
                                               IDARG_OUT_PARSEMONITORDESCRIPTION* out) {
     auto& desc = in->MonitorDescription;
-    if (!desc.pData || desc.DataSize != sizeof(Edid)) return STATUS_INVALID_PARAMETER;
+    if (!desc.pData || (desc.DataSize != 128 && desc.DataSize != 256)) return STATUS_INVALID_PARAMETER;
     return lookup(desc).monitorModes(*in, *out, [](VirtualMonitorMode m) {
         return CreateIddCxMonitorMode2(m.Width, m.Height, m.VSync,
             IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR);
@@ -790,7 +880,7 @@ NTSTATUS ReachVddMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDARG
 {
     UNREFERENCED_PARAMETER(MonitorObject);
 
-    auto list = buildModes({}, isHDRSupported);
+    auto list = buildModes({}, modernModes);
     pOutArgs->DefaultMonitorModeBufferOutputCount = list.count;
     pOutArgs->PreferredMonitorModeIdx = 0;
     if (!pInArgs->DefaultMonitorModeBufferInputCount) return STATUS_SUCCESS;
@@ -826,8 +916,9 @@ NTSTATUS ReachVddAdapterQueryTargetInfo(
 {
     UNREFERENCED_PARAMETER(AdapterObject);
     UNREFERENCED_PARAMETER(pInArgs);
-    pOutArgs->TargetCaps = IDDCX_TARGET_CAPS_HIGH_COLOR_SPACE | IDDCX_TARGET_CAPS_WIDE_COLOR_SPACE;
-    pOutArgs->DitheringSupport.Rgb = HDRBITS;
+    pOutArgs->TargetCaps = advertiseHdr ? IDDCX_TARGET_CAPS_HIGH_COLOR_SPACE | IDDCX_TARGET_CAPS_WIDE_COLOR_SPACE
+                                       : IDDCX_TARGET_CAPS_NONE;
+    pOutArgs->DitheringSupport.Rgb = advertiseHdr ? HDRBITS : IDDCX_BITS_PER_COMPONENT_NONE;
 
     return STATUS_SUCCESS;
 }
@@ -869,7 +960,8 @@ static NTSTATUS reserveConnector(WDFKEY key, const GUID (&active)[limit],
     if (NT_SUCCESS(status)) {
         index = connector(active, saved, capacity, id);
         if (index == limit) status = STATUS_INVALID_PARAMETER;
-        else if (saved[index] != id) {
+        // A temporary display can borrow a disabled permanent connector without claiming it.
+        else if (saved[index] != id && !permanentId(saved[index])) {
             for (auto& previous : saved)
                 if (previous == id) previous = {};
             saved[index] = id;
@@ -879,12 +971,40 @@ static NTSTATUS reserveConnector(WDFKEY key, const GUID (&active)[limit],
     return status;
 }
 
+static Slot* findSlot(const GUID& id) {
+    for (auto& slot : slots) if (slot.monitor && slot.guid==id) return &slot;
+    return nullptr;
+}
+
+void IndirectDeviceContext::Expire(ULONGLONG now) {
+    bool pending=false;
+    for (auto& slot : slots) {
+        if (expired(slot.deadline,now)) removeSlot(slot);
+        pending |= slot.deadline!=0;
+    }
+    if (pending) WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(200));
+}
+
 // control serializes arrival, mode changes and D0 exit.
 NTSTATUS IndirectDeviceContext::Ready(IDDCX_ADAPTER adapter) {
     if (!powered || (adapter && adapter != m_Adapter) ||
         !WdfObjectGet_AdapterState(m_Adapter)->isReady()) return STATUS_SUCCESS;
-    for (auto& slot : slots) if (slot.monitor) return STATUS_SUCCESS;
-    return Publish();
+    if (IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter)) {
+        configuredRender=findGpu(options.gpu);
+        auto id=chooseRender(configuredRender,clientHint);
+        if (memcmp(&render,&id,sizeof id)) {
+            SetRenderAdapter(id);
+            render=id;
+        }
+    }
+    Expire(GetTickCount64());
+    for (UINT i=0; i<options.count; ++i) {
+        auto p=permanentMonitor(i);
+        if (findSlot(p.MonitorGuid)) continue;
+        auto status=Publish(p,false);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS updateModes(Slot& slot, const ModeList& list) {
@@ -896,7 +1016,7 @@ static NTSTATUS updateModes(Slot& slot, const ModeList& list) {
         ctx->list = slot.list = list;
     }
     NTSTATUS status = STATUS_NOT_SUPPORTED;
-    const auto api = updateApi(isHDRSupported, IDD_IS_FUNCTION_AVAILABLE(IddCxMonitorUpdateModes2),
+    const auto api = updateApi(modernModes, IDD_IS_FUNCTION_AVAILABLE(IddCxMonitorUpdateModes2),
                                IDD_IS_FUNCTION_AVAILABLE(IddCxMonitorUpdateModes));
     if (api == UpdateApi::V2) {
         OutputDebugStringA("rd_vdd: IddCxMonitorUpdateModes2\n");
@@ -918,23 +1038,19 @@ static NTSTATUS updateModes(Slot& slot, const ModeList& list) {
     return status;
 }
 
-NTSTATUS IndirectDeviceContext::Publish(const MODE_REQUEST* mode, bool refresh) {
-    auto p = permanentMonitor();
-    if (mode) {
-        p.Width = mode->Width;
-        p.Height = mode->Height;
-        p.RefreshRate = mode->RefreshRate;
-        if (!validMode(modeOf(p))) return STATUS_INVALID_PARAMETER;
-    }
+NTSTATUS IndirectDeviceContext::Publish(VIRTUAL_DISPLAY_ADD_PARAMS p, bool temporary, bool change, bool refresh) {
+    if (!validMode(modeOf(p))) return STATUS_INVALID_PARAMETER;
     WDFKEY key{};
     auto status = WdfDeviceOpenRegistryKey(m_WdfDevice, PLUGPLAY_REGKEY_DEVICE | WDF_REGKEY_DEVICE_SUBKEY,
         KEY_READ | KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key);
     if (!NT_SUCCESS(status)) return status;
     UINT index = limit;
-    for (UINT i = 0; i < limit; ++i)
-        if (slots[i].monitor) index = i;
+    GUID ids[limit]{};
+    for (UINT i = 0; i < limit; ++i) {
+        ids[i]=slots[i].guid;
+        if (ids[i]==p.MonitorGuid) index=i;
+    }
     if (index == limit) {
-        GUID ids[limit]{};
         status = reserveConnector(key, ids, limit, p.MonitorGuid, index);
     }
     if (NT_SUCCESS(status)) {
@@ -945,9 +1061,11 @@ NTSTATUS IndirectDeviceContext::Publish(const MODE_REQUEST* mode, bool refresh) 
         ULONG bytes = 0, type = 0;
         if (NT_SUCCESS(WdfRegistryQueryValue(key, &name, sizeof raw, &raw, &bytes, &type)))
             recent = readHistory(raw, type, bytes, p.MonitorGuid);
-        auto requested = mode ? modeOf(p) : initialMode(recent);
+        auto requested = (change || temporary) ? modeOf(p) : initialMode(recent);
         auto& slot = slots[index];
-        status = addWithHistory(p.MonitorGuid, requested, recent, isHDRSupported,
+        auto deadline=slot.deadline;
+        auto& target=slot.target;
+        status = addWithHistory(p.MonitorGuid, requested, recent, modernModes,
             [&](const ModeList& list) -> NTSTATUS {
                 if (slot.monitor) {
                     if (!refresh) return updateModes(slot, list);
@@ -962,7 +1080,11 @@ NTSTATUS IndirectDeviceContext::Publish(const MODE_REQUEST* mode, bool refresh) 
             }, [&](ModeHistory& value) {
                 if (!NT_SUCCESS(WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof value, &value)))
                     OutputDebugStringA("rd_vdd: mode history write failed\n");
-            });
+            },options.extra);
+        if (temporary && slot.monitor) {
+            slot.deadline=deadline ? deadline : GetTickCount64()+options.seconds*1000;
+            WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(200));
+        }
     }
     WdfRegistryClose(key);
     return status;
@@ -972,26 +1094,89 @@ NTSTATUS IndirectDeviceContext::Handle(ULONG code, void* input, void* output) {
     std::lock_guard guard(control);
     if (!powered || !m_Adapter || !WdfObjectGet_AdapterState(m_Adapter)->isReady())
         return STATUS_DEVICE_NOT_READY;
+    auto now=GetTickCount64();
+    Expire(now);
+    auto answer=[&](Slot* slot) {
+        if (!slot) return STATUS_DEVICE_NOT_READY;
+        *static_cast<PVIRTUAL_DISPLAY_ADD_OUT>(output)=slot->target;
+        return STATUS_SUCCESS;
+    };
     switch (code) {
     case IOCTL_GET_PROTOCOL_VERSION:
         static_cast<PVIRTUAL_DISPLAY_GET_PROTOCOL_VERSION_OUT>(output)->Version = VDAProtocolVersion;
         return STATUS_SUCCESS;
+    case IOCTL_APPLY_SETTINGS:
+        // An open client handle can veto a PnP restart.
+        Disconnect();
+        for (auto& slot : slots) if (slot.monitor) return STATUS_DEVICE_BUSY;
+        advertiseHdr=true;
+        options=readOptions();
+        return Ready(nullptr);
+    case IOCTL_LIST_MONITORS: {
+        MONITOR_LIST list{};
+        list.render=render;
+        for (auto& slot : slots) if (slot.monitor)
+            list.items[list.count++]={slot.guid,slot.target,UINT(slot.deadline!=0)};
+        *static_cast<MONITOR_LIST*>(output)=list;
+        return STATUS_SUCCESS;
+    }
+    case IOCTL_GET_WATCHDOG: {
+        ULONGLONG next=0;
+        for (auto& slot : slots)
+            if (slot.deadline && (!next || slot.deadline<next)) next=slot.deadline;
+        *static_cast<PVIRTUAL_DISPLAY_GET_WATCHDOG_OUT>(output)=
+            {options.seconds,next>now ? UINT((next-now+999)/1000) : 0};
+        return STATUS_SUCCESS;
+    }
+    case IOCTL_DRIVER_PING:
+        for (auto& slot : slots) if (slot.deadline) slot.deadline=now+options.seconds*1000;
+        return STATUS_SUCCESS;
+    case IOCTL_ADD_VIRTUAL_DISPLAY: {
+        auto p=*static_cast<PVIRTUAL_DISPLAY_ADD_PARAMS>(input);
+        UINT count=0;
+        for (auto& slot : slots) if (slot.monitor) ++count;
+        if (count>=limit) return STATUS_TOO_MANY_NODES;
+        if (permanentId(p.MonitorGuid)) return STATUS_INVALID_PARAMETER;
+        if (!validAdd(p,findSlot(p.MonitorGuid)!=nullptr,count)) return STATUS_INVALID_PARAMETER;
+        auto status=Publish(p,true);
+        return NT_SUCCESS(status) ? answer(findSlot(p.MonitorGuid)) : status;
+    }
+    case IOCTL_REMOVE_VIRTUAL_DISPLAY:
+    case IOCTL_PING_BY_ID: {
+        auto slot=findSlot(*static_cast<GUID*>(input));
+        if (!slot) return STATUS_NOT_FOUND;
+        if (!slot->deadline) return STATUS_ACCESS_DENIED;
+        if (code==IOCTL_REMOVE_VIRTUAL_DISPLAY) return removeSlot(*slot);
+        slot->deadline=now+options.seconds*1000;
+        return STATUS_SUCCESS;
+    }
     case IOCTL_GET_TARGET:
-        for (auto& slot : slots) if (slot.monitor) {
-            *static_cast<PVIRTUAL_DISPLAY_ADD_OUT>(output) = target;
-            return STATUS_SUCCESS;
-        }
-        return STATUS_DEVICE_NOT_READY;
+        return answer(findSlot(permanentMonitor().MonitorGuid));
+    case IOCTL_GET_TARGET_BY_ID:
+        return answer(findSlot(*static_cast<GUID*>(input)));
     case IOCTL_OFFER_MODE:
-    case IOCTL_REFRESH_DESCRIPTION: {
-        auto mode = *static_cast<MODE_REQUEST*>(input);
-        auto status = Publish(&mode, code == IOCTL_REFRESH_DESCRIPTION);
-        if (NT_SUCCESS(status)) *static_cast<PVIRTUAL_DISPLAY_ADD_OUT>(output) = target;
-        return status;
+    case IOCTL_REFRESH_DESCRIPTION:
+    case IOCTL_OFFER_MODE_BY_ID:
+    case IOCTL_REFRESH_DESCRIPTION_BY_ID: {
+        // Buffered input can alias output and departure clears the slot.
+        auto request=(code==IOCTL_OFFER_MODE || code==IOCTL_REFRESH_DESCRIPTION)
+            ? SELECTED_MODE{permanentMonitor().MonitorGuid,*static_cast<MODE_REQUEST*>(input)}
+            : *static_cast<SELECTED_MODE*>(input);
+        auto slot=findSlot(request.id);
+        if (!slot) return STATUS_DEVICE_NOT_READY;
+        auto p=slot->params;
+        p.Width=request.mode.Width;
+        p.Height=request.mode.Height;
+        p.RefreshRate=request.mode.RefreshRate;
+        auto status=Publish(p,slot->deadline!=0,true,
+            code==IOCTL_REFRESH_DESCRIPTION || code==IOCTL_REFRESH_DESCRIPTION_BY_ID);
+        return NT_SUCCESS(status) ? answer(slot) : status;
     }
     case IOCTL_SET_RENDER_ADAPTER: {
         if (!IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter)) return STATUS_NOT_SUPPORTED;
-        auto id = static_cast<PVIRTUAL_DISPLAY_SET_RENDER_ADAPTER_PARAMS>(input)->AdapterLuid;
+        auto hint = static_cast<PVIRTUAL_DISPLAY_SET_RENDER_ADAPTER_PARAMS>(input)->AdapterLuid;
+        clientHint = hint;
+        auto id = chooseRender(configuredRender, hint);
         if (id.LowPart != render.LowPart || id.HighPart != render.HighPart) {
             SetRenderAdapter(id);
             render = id;
