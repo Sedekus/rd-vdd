@@ -19,12 +19,20 @@ int main() {
     };
     VIRTUAL_DISPLAY_ADD_PARAMS p{1920,1080,60,{1},"ReachRD","123"};
     auto valid = [&] { return validAdd(p, false, 0); };
-    auto sizes = [](size_t in, size_t out) { return validSizes(IOCTL_ADD_VIRTUAL_DISPLAY, in, out); };
-    constexpr auto out = sizeof(VIRTUAL_DISPLAY_ADD_OUT);
-    check(sizes(sizeof p,out) && valid(), "valid");
-    check(!sizes(sizeof p-1,out) && !sizes(sizeof p,out-1), "short");
-    check(!sizes(sizeof p+1,out), "long input");
-    check(!sizes(sizeof p,out+1), "long output");
+    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x800,METHOD_BUFFERED,3),56,12), "no external ADD");
+    auto own = permanentMonitor();
+    check(!memcmp(&own.MonitorGuid,"ReachRD-session1",16) &&
+          !strcmp(own.SerialNumber,"0041") && !strcmp(own.DeviceName,"ReachRD"), "identity");
+    check(initialMode({})==VirtualMonitorMode{1920,1080,60000}, "first timing");
+    ModeHistory stored{historyVersion,own.MonitorGuid,1,{{2256,2504,60000}}};
+    check(initialMode(stored)==stored.items[0], "resume last timing");
+    check(updateApi(true,true,true)==UpdateApi::V2, "modern update");
+    check(updateApi(false,true,true)==UpdateApi::V1, "legacy callbacks");
+    check(updateApi(true,false,true)==UpdateApi::V1, "legacy update");
+    check(updateApi(true,false,false)==UpdateApi::None, "description fallback");
+    check(validSizes(IOCTL_OFFER_MODE,12,12) && validSizes(IOCTL_REFRESH_DESCRIPTION,12,12)
+        && validSizes(IOCTL_GET_TARGET,0,12), "mode ABI");
+    static_assert(sizeof(MODE_REQUEST)==12 && sizeof(VIRTUAL_DISPLAY_ADD_OUT)==12);
     check(!validAdd(p,true,1), "duplicate");
     check(!validAdd(p,false,10), "limit");
     for (auto field : {&p.Width,&p.Height,&p.RefreshRate}) {
@@ -57,8 +65,10 @@ int main() {
         for (int j=0;j<128;++j) sum += edid[i+j];
         check(sum == 0, "checksum");
     }
-    static_assert(sizeof(p) == 56 && out == 12);
-    static_assert(sizeof(VIRTUAL_DISPLAY_REMOVE_PARAMS) == 16);
+    static_assert(sizeof(p) == 56);
+    check(VDAProtocolVersion.Major == 2, "permanent monitor ABI");
+    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x801,METHOD_BUFFERED,3),16,0), "cannot remove monitor");
+    check(!validSizes(CTL_CODE(FILE_DEVICE_UNKNOWN,0x888,METHOD_BUFFERED,3),0,0), "no heartbeat");
     check(modeOf(p).VSync == 60000, "Hz");
     p.RefreshRate = 59940;
     check(modeOf(p).VSync == 59940 && valid(), "mHz");
@@ -247,8 +257,6 @@ int main() {
         check(!validSizes(spec.code,spec.in,spec.out-1), "output underflow");
     }
     check(!validSizes(0,0,0), "unknown");
-    check(watchdogDelay(2501,3000) == 499 && watchdogDelay(2999,3000) == 1, "deadline");
-    check(watchdogDelay(0,3000) == 500 && watchdogDelay(3001,3000) == 500, "watchdog retry");
     for (UINT scale : {100u, 175u, 225u, 300u, 450u}) {
         const UINT pixels = 32 * scale / 100;
         if (pixels > cursorMaxPixels) {

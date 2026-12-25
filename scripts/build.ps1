@@ -42,7 +42,7 @@ try {
     $flags = '/nologo', '/std:c++17', '/EHsc', '/O2', '/MT', '/DNDEBUG', '/guard:cf', '/utf-8'
     Invoke-Tool cl.exe @flags "$src\tests.cpp"
     Invoke-Tool "$Output\tests.exe"
-    Invoke-Tool cl.exe @flags "/I$src" "$root\examples\vddctl.cpp" /link setupapi.lib
+    Invoke-Tool cl.exe @flags "/I$src" "$root\examples\vddctl.cpp" /link setupapi.lib user32.lib
     Invoke-Tool cl.exe @flags /LD /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 /DIDDCX_VERSION_MAJOR=1 /DIDDCX_VERSION_MINOR=10 /DIDDCX_MINIMUM_VERSION_REQUIRED=4 /DUNICODE /D_UNICODE "$src\Driver.cpp" /link /out:package\rd_vdd.dll /implib:rd_vdd.lib /machine:x64 /guard:cf /Brepro ntdll.lib WdfDriverStubUm.lib IddCxStub.lib OneCoreUAP.lib avrt.lib advapi32.lib dxgi.lib d3d11.lib
     Copy-Item -LiteralPath "$src\rd_vdd.inf" -Destination $pkg
     Invoke-Tool "$wdk\tools\$kit\x64\infverif.exe" /v "$pkg\rd_vdd.inf"

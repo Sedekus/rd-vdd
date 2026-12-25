@@ -30,6 +30,7 @@ code is distributed under the Microsoft Public License, see LICENSE.
    Anakngtokwa, zjoasan and Bud
 
 Main changes in rd-vdd: its own device identity and EDID, access limited to
-SYSTEM and administrators, strict checks of every request, stable monitor
-connectors, a history of recent sizes, safe shutdown of the frame thread, a
-shorter list of settings, and unit tests.
+SYSTEM and administrators, strict checks of every request, one permanent
+monitor connected by the driver itself, a history of recent sizes, size changes
+without reconnecting where Windows allows it, safe shutdown of the frame thread,
+no settings, and unit tests.

@@ -14,19 +14,20 @@ struct AdapterState {
 
 constexpr UINT limit = 10;
 constexpr UINT cursorMaxPixels = 256;
-inline UINT watchdogDelay(ULONGLONG now, ULONGLONG deadline) {
-    return deadline > now && deadline - now < 500 ? UINT(deadline - now) : 500;
+inline VIRTUAL_DISPLAY_ADD_PARAMS permanentMonitor() {
+    VIRTUAL_DISPLAY_ADD_PARAMS p{1920,1080,60,{},"ReachRD","0041"};
+    memcpy(&p.MonitorGuid, "ReachRD-session1", sizeof(GUID));
+    return p;
 }
 struct Request {
     ULONG code;
     size_t in, out;
 };
 constexpr Request requests[] = {
-    {IOCTL_ADD_VIRTUAL_DISPLAY, sizeof(VIRTUAL_DISPLAY_ADD_PARAMS), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
-    {IOCTL_REMOVE_VIRTUAL_DISPLAY, sizeof(VIRTUAL_DISPLAY_REMOVE_PARAMS), 0},
+    {IOCTL_GET_TARGET, 0, sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_OFFER_MODE, sizeof(MODE_REQUEST), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
+    {IOCTL_REFRESH_DESCRIPTION, sizeof(MODE_REQUEST), sizeof(VIRTUAL_DISPLAY_ADD_OUT)},
     {IOCTL_SET_RENDER_ADAPTER, sizeof(VIRTUAL_DISPLAY_SET_RENDER_ADAPTER_PARAMS), 0},
-    {IOCTL_GET_WATCHDOG, 0, sizeof(VIRTUAL_DISPLAY_GET_WATCHDOG_OUT)},
-    {IOCTL_DRIVER_PING, 0, 0},
     {IOCTL_GET_PROTOCOL_VERSION, 0, sizeof(VIRTUAL_DISPLAY_GET_PROTOCOL_VERSION_OUT)}
 };
 
@@ -92,6 +93,16 @@ inline ModeHistory readHistory(const ModeHistory& raw, ULONG type, size_t bytes,
             if (raw.items[i] == raw.items[j]) return {};
     }
     return raw;
+}
+
+inline VirtualMonitorMode initialMode(const ModeHistory& history) {
+    return history.count ? history.items[0] : modeOf(permanentMonitor());
+}
+
+enum class UpdateApi { None, V1, V2 };
+constexpr UpdateApi updateApi(bool modern, bool v2, bool v1) {
+    if (modern && v2) return UpdateApi::V2;
+    return v1 ? UpdateApi::V1 : UpdateApi::None;
 }
 
 inline constexpr UINT mode_scale_factors[] = {100, 50, 75, 125, 150};

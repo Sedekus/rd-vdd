@@ -31,13 +31,15 @@ Open PowerShell as administrator in the repository folder:
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-At the end the script prints the device `ReachRD Virtual Display Adapter` with status `OK`. Check that a monitor can be connected:
+At the end the script prints the device `ReachRD Virtual Display Adapter` with status `OK`. A new monitor `ReachRD` appears in Settings → System → Display. There, or with Win+P, choose how to use it: duplicate, extend, or show only on one screen. Windows remembers the choice.
+
+Check that the size can be changed:
 
 ```powershell
-.\out\vddctl.exe 1920 1080 60
+.\out\vddctl.exe 2256 2504 60
 ```
 
-A new monitor appears in Settings → System → Display. Press Enter to disconnect it.
+Without arguments `vddctl` only shows the name of the monitor.
 
 To install on another PC, copy the folders `scripts` and `out` there and run `install.ps1` on it. Visual Studio is not needed on that PC.
 
@@ -56,7 +58,9 @@ Every run of the script creates a new certificate. `uninstall.ps1` removes all o
 
 ### Update
 
-Build the new version and run `install.ps1` again. Virtual monitors disconnect during the update.
+Build the new version and run `install.ps1` again. The virtual monitor disappears for a few seconds during the update and then returns to its place.
+
+Version 1.0.0.4 changed the control protocol. Programs written for 1.0.0.3 and earlier have to be [updated](API.md).
 
 ## Remove
 
@@ -64,30 +68,19 @@ Build the new version and run `install.ps1` again. Virtual monitors disconnect d
 powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
 ```
 
-The script removes the device, the driver package, the monitors Windows remembers from this driver, and the certificates. If you created the settings key `HKLM\SOFTWARE\ReachRD\VDD`, delete it yourself.
+The script removes the device, the driver package, the monitors Windows remembers from this driver, and the certificates. The driver has no settings any more. If you created the key `HKLM\SOFTWARE\ReachRD\VDD` for an earlier version, delete it yourself.
 
 To switch the driver off for a while, disable `ReachRD Virtual Display Adapter` in Device Manager.
-
-## Settings
-
-Optional DWORD values in `HKLM\SOFTWARE\ReachRD\VDD`. They are read when the device starts, so disable and enable the device after a change.
-
-| Value | Range | Default | Meaning |
-|---|---|---|---|
-| `maxMonitors` | 1 to 10 | 10 | How many monitors can be connected at once |
-| `watchdog` | 1 to 60 | 3 | Seconds without a ping after which all monitors are removed |
-
-A value outside the range is ignored.
 
 ## Problems
 
 | What you see | What to do |
 |---|---|
-| The device is installed, but there is no new monitor | This is normal. A monitor exists only while a program asks for it, try `vddctl` |
+| The device is installed, but the new monitor shows nothing | Press Win+P and choose Extend or Duplicate |
+| Windows and the pointer went to a monitor you cannot see | Press Win+P and choose "PC screen only" |
 | `vddctl` cannot open the driver, error 5 | Run it as administrator |
 | `vddctl` cannot open the driver, another error | Check the device status in Device Manager |
-| The driver refuses the monitor | Check the limits in [API](API.md#connect-a-monitor). A monitor with the same GUID may already be connected |
+| The driver refuses the size | Check the limits in [API](API.md#change-the-size) |
 | `build.ps1` says that MSVC is required | Add "Desktop development with C++" in Visual Studio Installer |
-| The monitor disappears after 3 seconds | The program does not send pings, see [API](API.md#watchdog) |
 
 The driver writes a few error messages to the debug output with the prefix `rd_vdd:`. DebugView from Sysinternals shows them.

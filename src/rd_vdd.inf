@@ -10,7 +10,7 @@ Class = Display
 ClassVer = 2.0
 Provider=%ManufacturerName%
 CatalogFile=rd_vdd.cat
-DriverVer=12/24/2026,1.0.0.3
+DriverVer=12/25/2026,1.0.0.4
 
 [Manufacturer]
 %ManufacturerName%=Standard,NTamd64

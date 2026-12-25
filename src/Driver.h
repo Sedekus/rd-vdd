@@ -96,10 +96,10 @@ namespace Microsoft
             NTSTATUS InitAdapter();
             std::mutex control;
             bool powered = false;
-            WDFTIMER timer{};
-            ULONGLONG deadline = 0;
-            DWORD timeout = 3;
-            UINT capacity = RDVDD::limit;
+            RDVDD::VIRTUAL_DISPLAY_ADD_OUT target{};
+            LUID render{};
+            NTSTATUS Publish(const RDVDD::MODE_REQUEST* mode = nullptr, bool refresh = false);
+            NTSTATUS Ready(IDDCX_ADAPTER adapter);
             NTSTATUS Handle(ULONG code, void* input, void* output);
             void Disconnect();
 
